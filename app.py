@@ -1,7 +1,7 @@
 import os
 import base64
 from flask import Flask, render_template, request, jsonify, send_file
-from product_compositor import create_composite_image
+from product_compositor import create_composite_image, create_custom_composite
 from werkzeug.utils import secure_filename
 import uuid
 from io import BytesIO
@@ -17,6 +17,7 @@ os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 os.makedirs(app.config['OUTPUT_FOLDER'], exist_ok=True)
 
 # Store session data (in production, use proper session management)
+# Structure: {session_id: {'images': [...], 'metadata': {...}, 'composite_path': '...'}}
 sessions = {}
 
 @app.route('/')
@@ -35,7 +36,7 @@ def upload_images():
 
     # Initialize session if it doesn't exist
     if session_id not in sessions:
-        sessions[session_id] = []
+        sessions[session_id] = {'images': [], 'metadata': None, 'composite_path': None}
 
     uploaded_images = []
 
@@ -49,7 +50,7 @@ def upload_images():
                 filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
                 file.save(filepath)
 
-                sessions[session_id].append(filepath)
+                sessions[session_id]['images'].append(filepath)
                 uploaded_images.append({
                     'id': filename,
                     'url': f'/preview/{filename}'
@@ -71,7 +72,7 @@ def upload_images():
         filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
         img.save(filepath, 'PNG')
 
-        sessions[session_id].append(filepath)
+        sessions[session_id]['images'].append(filepath)
         uploaded_images.append({
             'id': filename,
             'url': f'/preview/{filename}'
@@ -80,7 +81,7 @@ def upload_images():
     return jsonify({
         'session_id': session_id,
         'images': uploaded_images,
-        'total_count': len(sessions[session_id])
+        'total_count': len(sessions[session_id]['images'])
     })
 
 @app.route('/preview/<filename>')
@@ -106,13 +107,13 @@ def remove_image():
 
     # Normalize path for comparison (handle Windows/Unix differences)
     normalized_filepath = os.path.normpath(filepath)
-    normalized_sessions = [os.path.normpath(p) for p in sessions[session_id]]
+    normalized_sessions = [os.path.normpath(p) for p in sessions[session_id]['images']]
 
     if normalized_filepath in normalized_sessions:
         # Find the original path in the session and remove it
-        for i, session_path in enumerate(sessions[session_id]):
+        for i, session_path in enumerate(sessions[session_id]['images']):
             if os.path.normpath(session_path) == normalized_filepath:
-                sessions[session_id].pop(i)
+                sessions[session_id]['images'].pop(i)
                 break
 
         # Delete the file
@@ -121,7 +122,7 @@ def remove_image():
 
     return jsonify({
         'success': True,
-        'total_count': len(sessions[session_id])
+        'total_count': len(sessions[session_id]['images'])
     })
 
 @app.route('/composite', methods=['POST'])
@@ -133,7 +134,7 @@ def create_composite():
     if not session_id or session_id not in sessions:
         return jsonify({'error': 'Invalid session'}), 400
 
-    image_paths = sessions[session_id]
+    image_paths = sessions[session_id]['images']
 
     if not (2 <= len(image_paths) <= 10):
         return jsonify({'error': f'Please provide 2-10 images. Currently have {len(image_paths)}'}), 400
@@ -143,8 +144,12 @@ def create_composite():
     output_path = os.path.join(app.config['OUTPUT_FOLDER'], output_filename)
 
     try:
-        # Create the composite
-        create_composite_image(image_paths, output_path)
+        # Create the composite with metadata
+        metadata = create_composite_image(image_paths, output_path, return_metadata=True)
+
+        # Store metadata and composite path in session for editing
+        sessions[session_id]['metadata'] = metadata
+        sessions[session_id]['composite_path'] = output_path
 
         return jsonify({
             'success': True,
@@ -178,12 +183,115 @@ def clear_session():
 
     if session_id and session_id in sessions:
         # Delete all files
-        for filepath in sessions[session_id]:
+        for filepath in sessions[session_id]['images']:
             if os.path.exists(filepath):
                 os.remove(filepath)
-        sessions[session_id] = []
+
+        # Delete composite if exists
+        if sessions[session_id]['composite_path'] and os.path.exists(sessions[session_id]['composite_path']):
+            os.remove(sessions[session_id]['composite_path'])
+
+        sessions[session_id] = {'images': [], 'metadata': None, 'composite_path': None}
 
     return jsonify({'success': True})
+
+@app.route('/get-editor-data', methods=['POST'])
+def get_editor_data():
+    """Get composite metadata for editor"""
+    data = request.get_json()
+    session_id = data.get('session_id')
+
+    if not session_id or session_id not in sessions:
+        return jsonify({'error': 'Invalid session'}), 400
+
+    metadata = sessions[session_id].get('metadata')
+    composite_path = sessions[session_id].get('composite_path')
+
+    if not metadata or not composite_path:
+        return jsonify({'error': 'No composite found. Please create a composite first.'}), 400
+
+    # Convert metadata to include preview URLs
+    images_data = []
+    for img_meta in metadata.get('images', []):
+        # Get filename from path
+        filename = os.path.basename(img_meta['original_path'])
+        images_data.append({
+            'original_path': img_meta['original_path'],
+            'preview_url': f'/preview/{filename}',
+            'x': img_meta['x'],
+            'y': img_meta['y'],
+            'width': img_meta['width'],
+            'height': img_meta['height'],
+            'rotation': img_meta['rotation'],
+            'z_index': img_meta['z_index'],
+            'origin_x': img_meta.get('origin_x', 'left'),
+            'origin_y': img_meta.get('origin_y', 'top')
+        })
+
+    # Get composite filename for display
+    composite_filename = os.path.basename(composite_path)
+
+    return jsonify({
+        'success': True,
+        'composite_url': f'/output/{composite_filename}',
+        'images': images_data,
+        'canvas_size': metadata.get('canvas_size', [1000, 1000])
+    })
+
+@app.route('/save-edited-composite', methods=['POST'])
+def save_edited_composite():
+    """Save edited composite with custom transformations"""
+    data = request.get_json()
+    session_id = data.get('session_id')
+    transformations = data.get('transformations', [])
+
+    if not session_id or session_id not in sessions:
+        return jsonify({'error': 'Invalid session'}), 400
+
+    if not transformations:
+        return jsonify({'error': 'No transformations provided'}), 400
+
+    image_paths = sessions[session_id]['images']
+
+    # Generate new output filename
+    output_filename = f"composite_{session_id}_edited.png"
+    output_path = os.path.join(app.config['OUTPUT_FOLDER'], output_filename)
+
+    try:
+        # Create custom composite with user transformations
+        create_custom_composite(image_paths, transformations, output_path)
+
+        # Update session with new composite path AND new metadata
+        # So that clicking "Edit" again will load the edited version
+        sessions[session_id]['composite_path'] = output_path
+
+        # Update metadata to reflect the edited state
+        if sessions[session_id]['metadata']:
+            # Normalize transformations to match metadata structure
+            normalized_images = []
+            for transform in transformations:
+                normalized_images.append({
+                    'original_path': transform['image_id'],  # image_id is the path
+                    'x': transform['x'],
+                    'y': transform['y'],
+                    'width': transform['width'],
+                    'height': transform['height'],
+                    'rotation': transform['rotation'],
+                    'z_index': transform['z_index'],
+                    'origin_x': transform.get('origin_x', 'left'),
+                    'origin_y': transform.get('origin_y', 'top')
+                })
+
+            # Keep canvas_size, update images with new transformations
+            sessions[session_id]['metadata']['images'] = normalized_images
+
+        return jsonify({
+            'success': True,
+            'image_url': f'/output/{output_filename}',
+            'download_url': f'/download/{output_filename}'
+        })
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
 
 if __name__ == '__main__':
     app.run(debug=True, port=5000)

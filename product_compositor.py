@@ -48,18 +48,19 @@ def paste_with_alpha(canvas, img, x, y):
     x, y = int(round(x)), int(round(y))
     canvas.paste(img, (x, y), img)
 
-def create_composite_image(image_paths, output_path="composite_output.png"):
+def create_composite_image(image_paths, output_path="composite_output.png", return_metadata=False):
     """
     Main function to create the composite image.
+    If return_metadata=True, returns a dict with image positioning data.
     """
     if not (2 <= len(image_paths) <= 10):
         print(f"Error: Must provide 2 to 10 images. You provided {len(image_paths)}.")
-        return
+        return None if return_metadata else None
 
     images_data = analyze_images(image_paths)
     if not images_data:
         print("Error: No valid images to process.")
-        return
+        return None if return_metadata else None
 
     # Create a new blank (transparent) canvas
     canvas = Image.new('RGBA', CANVAS_SIZE, (0, 0, 0, 0))
@@ -76,37 +77,61 @@ def create_composite_image(image_paths, output_path="composite_output.png"):
     wide_pct = counts['wide'] / total_images
     standard_pct = counts['standard'] / total_images
 
+    # Store metadata if requested
+    metadata = []
+
     # Rule 1: Predominantly Tall images -> Fan layout
     if tall_pct >= 0.7:
         print("Applying 'Fan' layout for tall images.")
-        layout_fan(canvas, images_data)
+        if return_metadata:
+            metadata = layout_fan(canvas, images_data, image_paths, return_metadata=True)
+        else:
+            layout_fan(canvas, images_data)
 
     # Rule 2: Predominantly Wide images -> Stack layout
     elif wide_pct >= 0.7:
         print("Applying 'Stack' layout for wide images.")
-        layout_stack(canvas, images_data)
+        if return_metadata:
+            metadata = layout_stack(canvas, images_data, image_paths, return_metadata=True)
+        else:
+            layout_stack(canvas, images_data)
 
     # Rule 3: Mix of Tall and Wide (not mostly standard) -> Mixed layout
     elif tall_pct > 0 and wide_pct > 0 and standard_pct < 0.5:
         print("Applying 'Mixed' layout for combination of tall and wide images.")
-        layout_mixed(canvas, images_data)
+        if return_metadata:
+            metadata = layout_mixed(canvas, images_data, image_paths, return_metadata=True)
+        else:
+            layout_mixed(canvas, images_data)
 
     # Rule 4: Mixed or Standard -> Grid layout
     else:
         print("Applying 'Grid' layout for mixed/standard images.")
-        layout_grid(canvas, images_data)
+        if return_metadata:
+            metadata = layout_grid(canvas, images_data, image_paths, return_metadata=True)
+        else:
+            layout_grid(canvas, images_data)
 
     # Save the final image
     canvas.save(output_path)
     print(f"Successfully created composite image at {output_path}")
 
+    if return_metadata:
+        return {
+            'images': metadata,
+            'canvas_size': CANVAS_SIZE
+        }
+    return None
+
 # --- Layout Implementations ---
 
-def layout_fan(canvas, images_data):
+def layout_fan(canvas, images_data, image_paths=None, return_metadata=False):
     """
     Fans out images, anchoring them at the bottom center.
+    If return_metadata=True, returns list of image position/transform data.
     """
     num_images = len(images_data)
+    metadata = [] if return_metadata else None
     
     # Define angles
     if num_images == 2:
@@ -163,9 +188,9 @@ def layout_fan(canvas, images_data):
     # Prepare for drawing order: center image last (in foreground)
     # This ensures images overlap correctly (closer to center are on top)
     sorted_indices = sorted(range(num_images), key=lambda k: abs(angles[k]), reverse=True)
-    
+
     # Paste images
-    for i in sorted_indices:
+    for z_idx, i in enumerate(sorted_indices):
         scaled_img, orig_w, orig_h = scaled_images_data[i]
         angle = angles[i]
         
@@ -309,16 +334,39 @@ def layout_fan(canvas, images_data):
         spread_factor = base_spread + (num_images - 2) * spread_increment
         horizontal_offset = angle * spread_factor
         paste_x += horizontal_offset
-        
+
         paste_with_alpha(canvas, rotated_img, paste_x, paste_y)
 
+        # Collect metadata if requested
+        if return_metadata and image_paths:
+            # For fan layout, anchor is at bottom-center with horizontal offset
+            # Store the actual anchor point used for positioning
+            anchor_x_with_offset = anchor_x + horizontal_offset
 
-def layout_stack(canvas, images_data):
+            metadata.append({
+                'original_path': image_paths[i],
+                'x': int(anchor_x_with_offset),
+                'y': int(anchor_y),
+                'width': scaled_img.width,  # Pre-rotation width
+                'height': scaled_img.height,  # Pre-rotation height
+                'rotation': angle,
+                'z_index': z_idx,
+                'origin_x': 'center',
+                'origin_y': 'bottom'  # Fan layout uses bottom-center anchor
+            })
+
+    if return_metadata:
+        return metadata
+
+
+def layout_stack(canvas, images_data, image_paths=None, return_metadata=False):
     """
     Stacks wide images, peeking out from behind.
     Pastes from back to front.
+    If return_metadata=True, returns list of image position/transform data.
     """
     num_images = len(images_data)
+    metadata = [] if return_metadata else None
 
     # Scale images to a consistent width, accounting for canvas size
     max_safe_width = int(CANVAS_SIZE[0] * 0.75)  # Max 75% of canvas width
@@ -373,21 +421,57 @@ def layout_stack(canvas, images_data):
         pos_y = start_y + i * y_peek
         paste_with_alpha(canvas, img, pos_x, pos_y)
 
-def layout_mixed(canvas, images_data):
+        # Collect metadata if requested
+        if return_metadata and image_paths:
+            metadata.append({
+                'original_path': image_paths[i],
+                'x': int(pos_x),
+                'y': int(pos_y),
+                'width': img.width,
+                'height': img.height,
+                'rotation': 0,
+                'z_index': i,
+                'origin_x': 'left',
+                'origin_y': 'top'  # Stack layout uses top-left positioning
+            })
+
+    if return_metadata:
+        return metadata
+
+def layout_mixed(canvas, images_data, image_paths=None, return_metadata=False):
     """
     Handles mixed tall and wide images with layered composition.
     Tall images are fanned in the background, wide images stacked in the foreground.
+    If return_metadata=True, returns list of image position/transform data.
     """
-    # Separate images by type
-    tall_images = [(img, t, ar) for img, t, ar in images_data if t == 'tall']
-    wide_images = [(img, t, ar) for img, t, ar in images_data if t == 'wide']
-    standard_images = [(img, t, ar) for img, t, ar in images_data if t == 'standard']
+    metadata = [] if return_metadata else None
+
+    # Separate images by type, keeping track of original indices
+    tall_images = []
+    tall_indices = []
+    wide_images = []
+    wide_indices = []
+    standard_images = []
+    standard_indices = []
+
+    for idx, (img, t, ar) in enumerate(images_data):
+        if t == 'tall':
+            tall_images.append((img, t, ar))
+            tall_indices.append(idx)
+        elif t == 'wide':
+            wide_images.append((img, t, ar))
+            wide_indices.append(idx)
+        else:
+            standard_images.append((img, t, ar))
+            standard_indices.append(idx)
 
     # Add standard images to the smaller group to balance
     if len(tall_images) <= len(wide_images):
         tall_images.extend(standard_images)
+        tall_indices.extend(standard_indices)
     else:
         wide_images.extend(standard_images)
+        wide_indices.extend(standard_indices)
 
     if len(tall_images) > 0 and len(wide_images) > 0:
         # Step 1: Render tall images as FAN in BACKGROUND
@@ -430,9 +514,9 @@ def layout_mixed(canvas, images_data):
         anchor_y = CANVAS_SIZE[1] - 80
 
         # Paste tall images in fan formation (back to front from edges)
-        sorted_indices = sorted(range(num_tall), key=lambda k: abs(angles[k]), reverse=True)
+        sorted_indices_local = sorted(range(num_tall), key=lambda k: abs(angles[k]), reverse=True)
 
-        for i in sorted_indices:
+        for z_idx, i in enumerate(sorted_indices_local):
             scaled_img = scaled_tall[i]
             angle = angles[i]
 
@@ -471,6 +555,24 @@ def layout_mixed(canvas, images_data):
             paste_x += horizontal_offset
 
             paste_with_alpha(canvas, rotated_img, paste_x, paste_y)
+
+            # Collect metadata if requested
+            if return_metadata and image_paths:
+                orig_idx = tall_indices[i]
+                # For fan layout (tall images), anchor is at bottom-center with horizontal offset
+                anchor_x_with_offset = anchor_x + horizontal_offset
+
+                metadata.append({
+                    'original_path': image_paths[orig_idx],
+                    'x': int(anchor_x_with_offset),
+                    'y': int(anchor_y),
+                    'width': scaled_img.width,  # Pre-rotation width
+                    'height': scaled_img.height,  # Pre-rotation height
+                    'rotation': angle,
+                    'z_index': z_idx,  # Background images get lower z-index
+                    'origin_x': 'center',
+                    'origin_y': 'bottom'  # Fan layout uses bottom-center anchor
+                })
 
         # Step 2: Render wide images as STACK in FOREGROUND (center)
         num_wide = len(wide_images)
@@ -523,18 +625,48 @@ def layout_mixed(canvas, images_data):
             pos_y = start_y + i * y_peek
             paste_with_alpha(canvas, img, pos_x, pos_y)
 
+            # Collect metadata if requested (wide images are in foreground, higher z-index)
+            if return_metadata and image_paths:
+                orig_idx = wide_indices[i]
+                metadata.append({
+                    'original_path': image_paths[orig_idx],
+                    'x': int(pos_x),
+                    'y': int(pos_y),
+                    'width': img.width,
+                    'height': img.height,
+                    'rotation': 0,
+                    'z_index': num_tall + i,  # Foreground images get higher z-index
+                    'origin_x': 'left',
+                    'origin_y': 'top'  # Stack layout uses top-left positioning
+                })
+
     elif len(tall_images) > 0:
         # Only tall images, use fan layout
-        layout_fan(canvas, tall_images)
+        if return_metadata and image_paths:
+            # Get paths for tall images only
+            tall_paths = [image_paths[i] for i in tall_indices]
+            metadata = layout_fan(canvas, tall_images, tall_paths, return_metadata=True)
+        else:
+            layout_fan(canvas, tall_images)
     else:
         # Only wide images, use stack layout
-        layout_stack(canvas, wide_images)
+        if return_metadata and image_paths:
+            # Get paths for wide images only
+            wide_paths = [image_paths[i] for i in wide_indices]
+            metadata = layout_stack(canvas, wide_images, wide_paths, return_metadata=True)
+        else:
+            layout_stack(canvas, wide_images)
 
-def layout_grid(canvas, images_data):
+    if return_metadata:
+        return metadata
+
+def layout_grid(canvas, images_data, image_paths=None, return_metadata=False):
     """
     Arranges images in a smart grid.
+    If return_metadata=True, returns list of image position/transform data.
     """
     num_images = len(images_data)
+    metadata = [] if return_metadata else None
     
     # Determine grid dimensions (cols, rows)
     if num_images <= 2:
@@ -577,10 +709,154 @@ def layout_grid(canvas, images_data):
             paste_y = cell_top + (cell_height - img_copy.height) / 2
 
             paste_with_alpha(canvas, img_copy, paste_x, paste_y)
-            
+
+            # Collect metadata if requested
+            if return_metadata and image_paths:
+                metadata.append({
+                    'original_path': image_paths[img_index],
+                    'x': int(paste_x),
+                    'y': int(paste_y),
+                    'width': img_copy.width,
+                    'height': img_copy.height,
+                    'rotation': 0,
+                    'z_index': img_index,
+                    'origin_x': 'left',
+                    'origin_y': 'top'  # Grid layout uses top-left positioning
+                })
+
             img_index += 1
         if img_index >= num_images:
             break
+
+    if return_metadata:
+        return metadata
+
+def create_custom_composite(image_paths, transformations, output_path, canvas_size=CANVAS_SIZE):
+    """
+    Create composite from explicit transformations (for manual editing).
+
+    Args:
+        image_paths: List of original image file paths
+        transformations: List of dicts with {image_id, x, y, width, height, rotation, z_index}
+        output_path: Where to save output PNG
+        canvas_size: Tuple (width, height)
+    """
+    # Create blank canvas
+    canvas = Image.new('RGBA', canvas_size, (255, 255, 255, 0))
+
+    # Sort by z_index (back to front)
+    sorted_transforms = sorted(transformations, key=lambda t: t.get('z_index', 0))
+
+    for transform in sorted_transforms:
+        # Find matching image by checking if the image_id (filename) is in the path
+        img_path = None
+        image_id = transform.get('image_id') or transform.get('original_path', '')
+
+        # Extract just the filename from image_id if it's a full path
+        if '/' in image_id or '\\' in image_id:
+            image_id_filename = os.path.basename(image_id)
+        else:
+            image_id_filename = image_id
+
+        for path in image_paths:
+            if image_id_filename in path or os.path.basename(path) == image_id_filename:
+                img_path = path
+                break
+
+        if not img_path or not os.path.exists(img_path):
+            print(f"Warning: Could not find image {image_id}, skipping")
+            continue
+
+        img = Image.open(img_path).convert('RGBA')
+
+        # Scale to target dimensions
+        target_width = int(transform.get('width', img.width))
+        target_height = int(transform.get('height', img.height))
+
+        # Only resize if dimensions actually changed
+        if (target_width, target_height) != (img.width, img.height):
+            img = img.resize((target_width, target_height), Image.Resampling.LANCZOS)
+
+        # Store pre-rotation dimensions for offset calculation
+        pre_rotation_width = img.width
+        pre_rotation_height = img.height
+
+        # Get origin fractions (where the origin point is in the pre-rotation image)
+        origin_x = transform.get('origin_x', 'left')
+        origin_y = transform.get('origin_y', 'top')
+
+        if origin_x == 'left':
+            origin_frac_x = 0
+        elif origin_x == 'center':
+            origin_frac_x = 0.5
+        elif origin_x == 'right':
+            origin_frac_x = 1.0
+        else:
+            origin_frac_x = 0
+
+        if origin_y == 'top':
+            origin_frac_y = 0
+        elif origin_y == 'center':
+            origin_frac_y = 0.5
+        elif origin_y == 'bottom':
+            origin_frac_y = 1.0
+        else:
+            origin_frac_y = 0
+
+        # Origin point in pre-rotation image coordinates
+        origin_point_x = pre_rotation_width * origin_frac_x
+        origin_point_y = pre_rotation_height * origin_frac_y
+
+        # Rotate (if needed)
+        rotation = transform.get('rotation', 0)
+        if rotation != 0:
+            img = img.rotate(-rotation, expand=True, resample=Image.Resampling.BICUBIC)
+
+            # Calculate where the origin point moved to after rotation
+            # Center of pre-rotation image
+            cx = pre_rotation_width / 2
+            cy = pre_rotation_height / 2
+
+            # Translate origin point to be relative to center
+            px = origin_point_x - cx
+            py = origin_point_y - cy
+
+            # Rotate the point to match PIL's rotation
+            # IMPORTANT: Image coordinates have y pointing DOWN (not up like in math)
+            # Standard rotation matrix assumes y points up, so we negate py before rotation
+            # and negate the result back
+            angle_rad = math.radians(-rotation)
+            rotated_px = px * math.cos(angle_rad) - (-py) * math.sin(angle_rad)
+            rotated_py = px * math.sin(angle_rad) + (-py) * math.cos(angle_rad)
+            rotated_py = -rotated_py  # Negate back to image coordinates
+
+            # After expand=True, the center shifts
+            # The new center is at the center of the rotated image
+            new_cx = img.width / 2
+            new_cy = img.height / 2
+
+            # The rotated origin point in the new image coordinates
+            rotated_origin_x = new_cx + rotated_px
+            rotated_origin_y = new_cy + rotated_py
+
+            # Paste position so that the rotated origin point ends up at (x, y)
+            x = int(transform.get('x', 0))
+            y = int(transform.get('y', 0))
+            paste_x = x - rotated_origin_x
+            paste_y = y - rotated_origin_y
+        else:
+            # No rotation, simple offset from origin point
+            x = int(transform.get('x', 0))
+            y = int(transform.get('y', 0))
+            paste_x = x - origin_point_x
+            paste_y = y - origin_point_y
+
+        # Paste with alpha
+        paste_with_alpha(canvas, img, paste_x, paste_y)
+
+    # Save
+    canvas.save(output_path, 'PNG')
+    print(f"Successfully created custom composite at {output_path}")
 
 # This allows the script to be run directly for testing,
 # but it's designed to be imported.

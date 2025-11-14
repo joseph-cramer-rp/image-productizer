@@ -261,10 +261,373 @@ Open browser to: `http://localhost:5000`
 
 ---
 
+---
+
+## Session 2: Manual Image Editing Feature (2025-11-14)
+
+### Major Feature: Interactive Composite Editor
+
+Added a complete manual editing system allowing users to adjust composites before downloading.
+
+#### **New Workflow:**
+1. Upload images → Create Composite → **Edit (NEW)** → Download
+2. Users can now manually adjust position, size, rotation, and layering
+3. Re-editing loads the edited version, not the original
+
+---
+
+### Backend Enhancements
+
+#### **1. Metadata System in `product_compositor.py`** (~150 lines)
+
+**Modified `create_composite_image()`** to support `return_metadata=True`:
+- Returns positioning data for every image in the composite
+- Stores: position (x, y), dimensions (width, height), rotation, z-index, origin point
+
+**Metadata Structure:**
+```python
+{
+    'original_path': 'uploads/uuid.png',
+    'x': 500,              # Position on canvas
+    'y': 920,              # (Bottom-center for fan, top-left for stack/grid)
+    'width': 400,          # Pre-rotation dimensions
+    'height': 600,
+    'rotation': -15,       # Degrees
+    'z_index': 0,          # Layer order
+    'origin_x': 'center',  # Anchor horizontal (left/center/right)
+    'origin_y': 'bottom'   # Anchor vertical (top/center/bottom)
+}
+```
+
+**Origin Point Handling:**
+- **Fan layout**: `origin_x: 'center', origin_y: 'bottom'` (bottom-center anchor)
+- **Stack/Grid layouts**: `origin_x: 'left', origin_y: 'top'` (top-left anchor)
+- **Mixed layout**: Both types depending on image group
+
+**Updated All Layout Functions:**
+- `layout_fan()` - Returns fan metadata with bottom-center anchors
+- `layout_stack()` - Returns stack metadata with top-left positioning
+- `layout_grid()` - Returns grid metadata with cell positioning
+- `layout_mixed()` - Returns combined metadata for tall/wide images
+
+#### **2. New Function: `create_custom_composite()`** (~70 lines)
+
+Renders composites from explicit user transformations:
+
+```python
+def create_custom_composite(image_paths, transformations, output_path, canvas_size=(1000, 1000))
+```
+
+**Key Features:**
+- Accepts transformations with any origin point (left/center/right, top/center/bottom)
+- Properly handles rotation with origin point transformation
+- Converts origin-based coordinates to PIL's top-left coordinate system
+
+**Complex Rotation Math:**
+- Stores pre-rotation dimensions before rotating image
+- Calculates where origin point moves during rotation using rotation matrices
+- Accounts for image coordinate system (y points down, not up)
+- Applies coordinate transformation: `(x, y) -> negate y -> rotate -> negate y back`
+
+#### **3. New Flask Endpoints in `app.py`** (~70 lines)
+
+**`POST /get-editor-data`:**
+- Returns composite metadata for editor initialization
+- Converts image paths to preview URLs
+- Sends: images array, canvas size, composite URL
+
+**`POST /save-edited-composite`:**
+- Accepts user transformations from editor
+- Creates new composite with `create_custom_composite()`
+- Updates session metadata with edited state (enables re-editing)
+- Returns: new composite URL and download URL
+
+**Modified Session Structure:**
+```python
+sessions[session_id] = {
+    'images': [list of uploaded image paths],
+    'metadata': {
+        'images': [positioning data],
+        'canvas_size': (1000, 1000)
+    },
+    'composite_path': 'outputs/composite_xyz.png'
+}
+```
+
+---
+
+### Frontend Enhancements
+
+#### **4. Fabric.js Integration** (~500 lines in `index.html`)
+
+**Added Library:**
+```html
+<script src="https://cdnjs.cloudflare.com/ajax/libs/fabric.js/5.3.0/fabric.min.js"></script>
+```
+
+**Why Fabric.js:**
+- Built-in drag, resize, rotate controls (no custom code needed)
+- Native support for origin points (left/center/right, top/center/bottom)
+- Layer management (bring forward/backward, to front/back)
+- Active community, well-documented, lightweight (~200KB)
+
+#### **5. Editor UI Components**
+
+**HTML Structure:**
+- Editor canvas container (1000×1000px)
+- Help text with instructions
+- Layer control toolbar (4 buttons)
+- Real-time info display (position, size, rotation)
+- Action buttons (Done Editing, Cancel)
+
+**CSS Styling:**
+- Consistent beige/tan theme matching existing UI
+- Centered canvas with shadow and border
+- Responsive toolbar layout
+- Info panel with live updates
+
+#### **6. Editor JavaScript Logic**
+
+**`enterEditMode()`:**
+- Fetches metadata from `/get-editor-data`
+- Initializes Fabric.js canvas (1000×1000px, white background)
+- Loads images with correct:
+  - Position (x, y from metadata)
+  - Scale (calculated from width/height vs. original dimensions)
+  - Rotation angle
+  - Origin point (center/bottom for rotated, left/top for non-rotated)
+
+**Image Loading Algorithm:**
+```javascript
+// Calculate scale from metadata
+scaleX = metadata.width / original_image.width
+scaleY = metadata.height / original_image.height
+
+// Set origin from metadata
+originX = metadata.origin_x  // 'left', 'center', 'right'
+originY = metadata.origin_y  // 'top', 'center', 'bottom'
+
+// Position respects origin
+img.set({
+    left: metadata.x,
+    top: metadata.y,
+    scaleX: scaleX,
+    scaleY: scaleY,
+    angle: metadata.rotation,
+    originX: originX,
+    originY: originY
+})
+```
+
+**`saveEditedComposite()`:**
+- Extracts transformations from Fabric.js objects
+- Calculates **pre-rotation dimensions**: `width = obj.width * obj.scaleX`
+- Preserves origin points: `origin_x: obj.originX, origin_y: obj.originY`
+- Sends transformations to `/save-edited-composite`
+- Updates UI with new composite (cache-busted URL)
+
+**Layer Controls:**
+- Bring Forward: Move selected image one layer up
+- Send Backward: Move selected image one layer down
+- Bring to Front: Move selected image to top layer
+- Send to Back: Move selected image to bottom layer
+
+**Real-time Info Display:**
+Shows for selected image:
+- Position: (x, y) coordinates
+- Size: actual pre-rotation dimensions (not bounding box)
+- Rotation: angle in degrees
+
+**Event Handlers:**
+- `selection:created` - Show info when image selected
+- `selection:updated` - Update info when switching selection
+- `selection:cleared` - Reset info to default
+- `object:modified` - Update info after drag/resize/rotate
+
+---
+
+### Technical Challenges & Solutions
+
+#### **Challenge 1: Rotated Image Positioning**
+
+**Problem:** Rotated images appeared warped/misaligned in editor.
+
+**Root Cause:** Stored rotated bounding box dimensions instead of pre-rotation dimensions.
+
+**Solution:**
+- Store pre-rotation width/height in metadata
+- Store center position for rotated images (not top-left of bounding box)
+- Use origin points to tell Fabric.js how to interpret coordinates
+
+**Before (incorrect):**
+```python
+metadata = {
+    'x': paste_x,  # Top-left of rotated bounding box
+    'y': paste_y,
+    'width': rotated_img.width,  # Expanded dimensions
+    'height': rotated_img.height
+}
+```
+
+**After (correct):**
+```python
+metadata = {
+    'x': anchor_x + horizontal_offset,  # Actual anchor point
+    'y': anchor_y,                      # Bottom of fan
+    'width': scaled_img.width,          # Pre-rotation dimensions
+    'height': scaled_img.height,
+    'origin_x': 'center',
+    'origin_y': 'bottom'
+}
+```
+
+#### **Challenge 2: Transformation Extraction**
+
+**Problem:** `getScaledWidth()` returns bounding box size, causing spacing issues in edited composite.
+
+**Solution:**
+```javascript
+// Incorrect:
+width: obj.getScaledWidth()  // Post-rotation bounding box
+
+// Correct:
+width: obj.width * obj.scaleX  // Pre-rotation dimensions
+```
+
+#### **Challenge 3: Coordinate System Mismatch**
+
+**Problem:** Fan base appeared at top instead of bottom after editing.
+
+**Root Cause:** Image coordinates (y down) vs. mathematical coordinates (y up) in rotation matrices.
+
+**Solution - Coordinate Transform:**
+```python
+# Convert to math coordinates (y up)
+py_math = -py
+
+# Apply rotation matrix
+rotated_px = px * cos(angle) - py_math * sin(angle)
+rotated_py = px * sin(angle) + py_math * cos(angle)
+
+# Convert back to image coordinates (y down)
+rotated_py = -rotated_py
+```
+
+#### **Challenge 4: Origin Point After Rotation**
+
+**Problem:** When rotating an image with bottom-center origin, that origin point moves in space.
+
+**Solution - Full Rotation Transform:**
+```python
+# 1. Get origin point in pre-rotation coords
+origin_x = width * origin_frac_x
+origin_y = height * origin_frac_y
+
+# 2. Rotate the image (expands bounding box)
+rotated_img = img.rotate(-angle, expand=True)
+
+# 3. Calculate where origin moved to
+center = (width/2, height/2)
+relative = (origin_x - center.x, origin_y - center.y)
+rotated_relative = rotate_point(relative, -angle)
+new_center = (rotated_img.width/2, rotated_img.height/2)
+rotated_origin = new_center + rotated_relative
+
+# 4. Paste so rotated origin ends up at target position
+paste_x = target_x - rotated_origin.x
+paste_y = target_y - rotated_origin.y
+```
+
+#### **Challenge 5: Re-editing Loaded Original**
+
+**Problem:** Clicking "Edit" after editing loaded the original composite, not the edited one.
+
+**Solution:** Update session metadata after editing:
+```python
+# Normalize transformations to match metadata structure
+normalized_images = [{
+    'original_path': t['image_id'],
+    'x': t['x'],
+    'y': t['y'],
+    # ... etc
+} for t in transformations]
+
+# Update session
+sessions[session_id]['metadata']['images'] = normalized_images
+```
+
+---
+
+### Files Modified
+
+| File | Changes | Lines Added/Modified |
+|------|---------|---------------------|
+| `product_compositor.py` | Metadata extraction, `create_custom_composite()`, origin point handling | ~220 lines |
+| `app.py` | 2 new endpoints, session metadata management | ~100 lines |
+| `templates/index.html` | Fabric.js integration, editor UI, transformation logic | ~550 lines |
+| **Total** | | **~870 lines** |
+
+---
+
+### Feature Testing Scenarios
+
+✅ **Fan Layout Editing:**
+- Original fan renders correctly at bottom
+- Editor loads with images at correct bottom-center positions
+- Rotating leftmost image vertical maintains other positions
+- Final composite maintains bottom anchor after editing
+- Re-editing loads edited version
+
+✅ **Stack Layout Editing:**
+- Editor loads with correct top-left positioning
+- Layer reordering works correctly
+- Spacing maintained after editing
+
+✅ **Grid Layout Editing:**
+- Grid cells load at correct positions
+- Resizing images updates correctly
+
+✅ **Mixed Layout Editing:**
+- Tall images (background fan) use center/bottom origin
+- Wide images (foreground stack) use left/top origin
+- Layer order maintained (tall behind, wide in front)
+
+---
+
+### Key Implementation Details
+
+**Metadata Flow:**
+```
+Create Composite → Generate Metadata → Store in Session
+                                              ↓
+                                       Return to Frontend
+                                              ↓
+                                    Load in Fabric.js Editor
+                                              ↓
+                               User Edits (drag/resize/rotate)
+                                              ↓
+                                Extract Transformations
+                                              ↓
+                              Send to Backend → Render New Composite
+                                              ↓
+                                    Update Session Metadata
+```
+
+**Origin Point Math:**
+- Fan layout uses rotation math from `layout_fan()` (product_compositor.py:267-313)
+- Origin transformation uses same principles for any rotation angle
+- Properly accounts for PIL's `expand=True` shifting the image center
+
+**Performance:**
+- Editor loads instantly (images already on server)
+- Rendering edited composite ~1-2 seconds for 10 images
+- No performance degradation from metadata tracking
+
+---
+
 ## Future Enhancement Ideas
 
 - Add support for JPEG images
-- Image cropping/rotation before compositing
 - Custom canvas size selection
 - Background color/pattern options
 - Save/load image sets
@@ -272,7 +635,12 @@ Open browser to: `http://localhost:5000`
 - Export to formats other than PNG (SVG, PDF)
 - User accounts and saved compositions
 - Social sharing integration
-- Advanced layout customization options
+- **Keyboard shortcuts in editor** (Delete, Arrow keys to nudge, Ctrl+Z undo)
+- **Zoom in/out on canvas**
+- **Guidelines/snapping for alignment**
+- **Image filters** (brightness, contrast, saturation)
+- **Text overlays**
+- **Crop individual images before compositing**
 
 ---
 
