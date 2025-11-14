@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Product Image Compositor</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            background: linear-gradient(135deg, #d4a574 0%, #c19a6b 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+
+        h1 {
+            color: white;
+            text-align: center;
+            margin-bottom: 30px;
+            font-size: 2.5rem;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.2);
+        }
+
+        .card {
+            background: white;
+            border-radius: 16px;
+            padding: 30px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            margin-bottom: 20px;
+        }
+
+        .upload-section {
+            margin-bottom: 30px;
+        }
+
+        .upload-area {
+            border: 3px dashed #c9a882;
+            border-radius: 12px;
+            padding: 60px 20px;
+            text-align: center;
+            background: #faf7f2;
+            transition: all 0.3s ease;
+            cursor: pointer;
+        }
+
+        .upload-area.drag-over {
+            background: #f0ebe3;
+            border-color: #a67c52;
+            transform: scale(1.02);
+        }
+
+        .upload-area:hover {
+            background: #f5f0e8;
+        }
+
+        .upload-icon {
+            font-size: 3rem;
+            margin-bottom: 15px;
+            color: #a67c52;
+        }
+
+        .upload-text {
+            color: #4a5568;
+            font-size: 1.1rem;
+            margin-bottom: 10px;
+        }
+
+        .upload-subtext {
+            color: #718096;
+            font-size: 0.9rem;
+        }
+
+        #fileInput {
+            display: none;
+        }
+
+        .buttons {
+            display: flex;
+            gap: 10px;
+            justify-content: center;
+            margin-top: 15px;
+            flex-wrap: wrap;
+        }
+
+        button {
+            padding: 12px 24px;
+            border: none;
+            border-radius: 8px;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s ease;
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, #d4a574 0%, #c19a6b 100%);
+            color: white;
+        }
+
+        .btn-primary:hover:not(:disabled) {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 20px rgba(193, 154, 107, 0.4);
+        }
+
+        .btn-secondary {
+            background: #e2e8f0;
+            color: #4a5568;
+        }
+
+        .btn-secondary:hover {
+            background: #cbd5e0;
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        .image-count {
+            text-align: center;
+            color: #4a5568;
+            margin: 15px 0;
+            font-size: 1rem;
+        }
+
+        .image-count.error {
+            color: #e53e3e;
+        }
+
+        .image-count.valid {
+            color: #38a169;
+        }
+
+        .preview-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+            gap: 15px;
+            margin-top: 20px;
+        }
+
+        .preview-item {
+            position: relative;
+            aspect-ratio: 1;
+            border-radius: 8px;
+            overflow: hidden;
+            background: #f7fafc;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+            transition: transform 0.2s ease;
+        }
+
+        .preview-item:hover {
+            transform: scale(1.05);
+        }
+
+        .preview-item img {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+        }
+
+        .remove-btn {
+            position: absolute;
+            top: 5px;
+            right: 5px;
+            width: 28px;
+            height: 28px;
+            border-radius: 50%;
+            background: rgba(239, 68, 68, 0.95);
+            color: white;
+            border: 2px solid white;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            opacity: 0;
+            transition: opacity 0.2s ease;
+            font-size: 18px;
+            line-height: 1;
+            padding: 0;
+        }
+
+        .preview-item:hover .remove-btn {
+            opacity: 1;
+        }
+
+        .remove-btn:hover {
+            background: rgba(220, 38, 38, 1);
+            transform: scale(1.1);
+        }
+
+        .result-section {
+            display: none;
+            text-align: center;
+        }
+
+        .result-section.show {
+            display: block;
+        }
+
+        .result-section h2 {
+            color: #2d3748;
+            margin-bottom: 20px;
+        }
+
+        .result-image {
+            max-width: 100%;
+            border-radius: 12px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.2);
+            margin-bottom: 20px;
+        }
+
+        .loading {
+            display: none;
+            text-align: center;
+            padding: 40px;
+        }
+
+        .loading.show {
+            display: block;
+        }
+
+        .spinner {
+            border: 4px solid #f3f4f6;
+            border-top: 4px solid #c19a6b;
+            border-radius: 50%;
+            width: 50px;
+            height: 50px;
+            animation: spin 1s linear infinite;
+            margin: 0 auto 20px;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+
+        .error-message {
+            background: #fed7d7;
+            color: #c53030;
+            padding: 15px;
+            border-radius: 8px;
+            margin-top: 15px;
+            display: none;
+        }
+
+        .error-message.show {
+            display: block;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Product Image Compositor</h1>
+
+        <div class="card">
+            <div class="upload-section">
+                <div class="upload-area" id="uploadArea">
+                    <div class="upload-icon">📸</div>
+                    <div class="upload-text">Drag & Drop, Paste, or Click to Upload</div>
+                    <div class="upload-subtext">PNG images only (2-10 images required)</div>
+                </div>
+                <input type="file" id="fileInput" accept=".png,image/png" multiple>
+
+                <div class="buttons">
+                    <button class="btn-secondary" onclick="document.getElementById('fileInput').click()">
+                        Browse Files
+                    </button>
+                    <button class="btn-secondary" id="clearBtn">Clear All</button>
+                </div>
+
+                <div class="image-count" id="imageCount">No images uploaded</div>
+
+                <div class="error-message" id="errorMessage"></div>
+
+                <div class="preview-grid" id="previewGrid"></div>
+
+                <div class="buttons" style="margin-top: 30px;">
+                    <button class="btn-primary" id="compositeBtn" disabled>Create Composite</button>
+                </div>
+            </div>
+
+            <div class="loading" id="loading">
+                <div class="spinner"></div>
+                <p>Creating your composite image...</p>
+            </div>
+
+            <div class="result-section" id="resultSection">
+                <h2>Your Composite Image</h2>
+                <img id="resultImage" class="result-image" alt="Composite Result">
+                <div class="buttons">
+                    <button class="btn-primary" id="downloadBtn">Download Image</button>
+                    <button class="btn-secondary" id="newBtn">Create Another</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let sessionId = null;
+        let imageCount = 0;
+
+        const uploadArea = document.getElementById('uploadArea');
+        const fileInput = document.getElementById('fileInput');
+        const previewGrid = document.getElementById('previewGrid');
+        const imageCountEl = document.getElementById('imageCount');
+        const compositeBtn = document.getElementById('compositeBtn');
+        const clearBtn = document.getElementById('clearBtn');
+        const loading = document.getElementById('loading');
+        const resultSection = document.getElementById('resultSection');
+        const resultImage = document.getElementById('resultImage');
+        const downloadBtn = document.getElementById('downloadBtn');
+        const newBtn = document.getElementById('newBtn');
+        const errorMessage = document.getElementById('errorMessage');
+
+        // Update image count display
+        function updateImageCount() {
+            const countText = imageCount === 0 ? 'No images uploaded' :
+                            imageCount === 1 ? '1 image uploaded' :
+                            `${imageCount} images uploaded`;
+
+            imageCountEl.textContent = countText;
+
+            if (imageCount >= 2 && imageCount <= 10) {
+                imageCountEl.className = 'image-count valid';
+                compositeBtn.disabled = false;
+            } else if (imageCount > 10) {
+                imageCountEl.className = 'image-count error';
+                imageCountEl.textContent += ' (max 10)';
+                compositeBtn.disabled = true;
+            } else {
+                imageCountEl.className = 'image-count';
+                compositeBtn.disabled = true;
+            }
+        }
+
+        // Show error message
+        function showError(message) {
+            errorMessage.textContent = message;
+            errorMessage.classList.add('show');
+            setTimeout(() => errorMessage.classList.remove('show'), 5000);
+        }
+
+        // Upload area click
+        uploadArea.addEventListener('click', () => {
+            fileInput.click();
+        });
+
+        // File input change
+        fileInput.addEventListener('change', async (e) => {
+            const files = Array.from(e.target.files);
+            await uploadFiles(files);
+            fileInput.value = ''; // Reset input
+        });
+
+        // Drag and drop
+        uploadArea.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            uploadArea.classList.add('drag-over');
+        });
+
+        uploadArea.addEventListener('dragleave', () => {
+            uploadArea.classList.remove('drag-over');
+        });
+
+        uploadArea.addEventListener('drop', async (e) => {
+            e.preventDefault();
+            uploadArea.classList.remove('drag-over');
+
+            const files = Array.from(e.dataTransfer.files).filter(f =>
+                f.type === 'image/png'
+            );
+
+            if (files.length === 0) {
+                showError('Please drop PNG images only');
+                return;
+            }
+
+            await uploadFiles(files);
+        });
+
+        // Paste functionality
+        document.addEventListener('paste', async (e) => {
+            const items = e.clipboardData.items;
+
+            for (let item of items) {
+                if (item.type.indexOf('image') !== -1) {
+                    const blob = item.getAsFile();
+                    const reader = new FileReader();
+
+                    reader.onload = async (event) => {
+                        await uploadImageData(event.target.result);
+                    };
+
+                    reader.readAsDataURL(blob);
+                }
+            }
+        });
+
+        // Upload files
+        async function uploadFiles(files) {
+            if (imageCount + files.length > 10) {
+                showError('Maximum 10 images allowed');
+                return;
+            }
+
+            const formData = new FormData();
+            files.forEach(file => formData.append('images', file));
+            if (sessionId) formData.append('session_id', sessionId);
+
+            try {
+                const response = await fetch('/upload', {
+                    method: 'POST',
+                    body: formData
+                });
+
+                const data = await response.json();
+
+                if (data.error) {
+                    showError(data.error);
+                    return;
+                }
+
+                sessionId = data.session_id;
+                imageCount = data.total_count;
+
+                data.images.forEach(img => addPreview(img.id, img.url));
+                updateImageCount();
+            } catch (error) {
+                showError('Upload failed: ' + error.message);
+            }
+        }
+
+        // Upload image data (for paste)
+        async function uploadImageData(imageData) {
+            if (imageCount >= 10) {
+                showError('Maximum 10 images allowed');
+                return;
+            }
+
+            const formData = new FormData();
+            formData.append('image_data', imageData);
+            if (sessionId) formData.append('session_id', sessionId);
+
+            try {
+                const response = await fetch('/upload', {
+                    method: 'POST',
+                    body: formData
+                });
+
+                const data = await response.json();
+
+                if (data.error) {
+                    showError(data.error);
+                    return;
+                }
+
+                sessionId = data.session_id;
+                imageCount = data.total_count;
+
+                data.images.forEach(img => addPreview(img.id, img.url));
+                updateImageCount();
+            } catch (error) {
+                showError('Upload failed: ' + error.message);
+            }
+        }
+
+        // Add preview
+        function addPreview(id, url) {
+            const previewItem = document.createElement('div');
+            previewItem.className = 'preview-item';
+            previewItem.dataset.id = id;
+
+            previewItem.innerHTML = `
+                <img src="${url}" alt="Preview">
+                <button class="remove-btn" onclick="removeImage('${id}')">×</button>
+            `;
+
+            previewGrid.appendChild(previewItem);
+        }
+
+        // Remove image
+        async function removeImage(imageId) {
+            try {
+                const response = await fetch('/remove', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({
+                        session_id: sessionId,
+                        image_id: imageId
+                    })
+                });
+
+                const data = await response.json();
+
+                if (data.success) {
+                    const previewItem = previewGrid.querySelector(`[data-id="${imageId}"]`);
+                    if (previewItem) previewItem.remove();
+
+                    imageCount = data.total_count;
+                    updateImageCount();
+                }
+            } catch (error) {
+                showError('Remove failed: ' + error.message);
+            }
+        }
+
+        // Clear all images
+        clearBtn.addEventListener('click', async () => {
+            if (!sessionId || imageCount === 0) return;
+
+            try {
+                await fetch('/clear', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ session_id: sessionId })
+                });
+
+                // Reset everything
+                sessionId = null;
+                previewGrid.innerHTML = '';
+                imageCount = 0;
+                updateImageCount();
+            } catch (error) {
+                showError('Clear failed: ' + error.message);
+            }
+        });
+
+        // Create composite
+        compositeBtn.addEventListener('click', async () => {
+            if (!sessionId || imageCount < 2 || imageCount > 10) return;
+
+            loading.classList.add('show');
+            compositeBtn.disabled = true;
+
+            try {
+                const response = await fetch('/composite', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ session_id: sessionId })
+                });
+
+                const data = await response.json();
+
+                if (data.error) {
+                    showError(data.error);
+                    loading.classList.remove('show');
+                    compositeBtn.disabled = false;
+                    return;
+                }
+
+                resultImage.src = data.image_url;
+                downloadBtn.onclick = () => window.location.href = data.download_url;
+
+                loading.classList.remove('show');
+                resultSection.classList.add('show');
+            } catch (error) {
+                showError('Composite creation failed: ' + error.message);
+                loading.classList.remove('show');
+                compositeBtn.disabled = false;
+            }
+        });
+
+        // Create another
+        newBtn.addEventListener('click', async () => {
+            // Clear the old session
+            if (sessionId) {
+                await fetch('/clear', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ session_id: sessionId })
+                });
+            }
+
+            // Reset everything
+            sessionId = null;
+            imageCount = 0;
+            previewGrid.innerHTML = '';
+            updateImageCount();
+
+            // Hide result and show upload section
+            resultSection.classList.remove('show');
+            compositeBtn.disabled = true;
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
+    </script>
+</body>
+</html>
